@@ -923,10 +923,14 @@ pub fn power_watts(voltage: i32, current: i32) -> i32 {
     }
     let voltage = voltage as u64;
     let current = current as u64;
+    // Linux power_supply ABI reports voltage_now in uV (>100_000) and current_now in uA
+    // (including trickle currents <100 mA = <100_000 uA!). When voltage is in uV, current
+    // from the same power_supply sysfs is also uA -> divide by 1e12; when both are in
+    // mV / mA (<=100_000), divide by 1e6.
     let divisor = match (voltage > 100_000, current > 100_000) {
-        (true, true) => 1_000_000_000_000,
-        (true, false) | (false, true) => 1_000_000_000,
-        (false, false) => 1_000,
+        (true, _) => 1_000_000_000_000,
+        (false, true) => 1_000_000_000,
+        (false, false) => 1_000_000,
     };
     clamp_u64_to_i32(voltage.saturating_mul(current) / divisor)
 }

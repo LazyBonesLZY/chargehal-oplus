@@ -456,7 +456,7 @@ impl ICharger for ChargerBinderService {
         // handed back as if it were a reading.
         let mut fields = eyeDiagram.split('#');
         let tag = fields.next().unwrap_or_default();
-        let known_tag = matches!((tag.len(), tag), (3, "mtk") | (4, "qcom") | (8, "unknown"));
+        let known_tag = matches!(tag, "mtk" | "qcom" | "unknown");
         if fields.next().is_none() || !known_tag {
             return Ok(-1);
         }
