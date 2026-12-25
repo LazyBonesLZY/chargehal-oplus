@@ -223,6 +223,10 @@ impl ICharger for ChargerBinderService {
         getWirelessDeviated;
         queryWlsPencilInfo;
         getChgOlcConfig;
+        queryRgcpHboostInfo;
+        setCV(arg0: i32, arg1: i32);
+        getDeepSleepClustersSleepWake;
+        getPowerbankInfo(arg0: &str, arg1: i32);
     }
 
     fn getBattAuthenticate(&self) -> BinderResult<i32> {
@@ -381,10 +385,11 @@ impl ICharger for ChargerBinderService {
     }
 
     fn getWirelessTXEnable(&self) -> BinderResult<String> {
-        // The official implementation reads an OPPO-only proc node that this HAL
-        // never touches. Returning a synthesised "disable" claimed a reading we
-        // do not have.
-        Ok(String::new())
+        // ColorOS OplusBatteryService.setWirelessEnableTx() logs an error on empty
+        // string, mutates mWirelessReserve only on "charging"/"enable"/"disable", and
+        // returns silently on "4" (the official V11 literal wireless_enable_tx=4 when
+        // wireless reverse charging is unsupported on non-wireless devices).
+        Ok("4".to_string())
     }
 
     fn queryChargeInfo(&self) -> BinderResult<String> {

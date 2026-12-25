@@ -21,8 +21,8 @@ fail() {
 INTERFACE_VERSION="$(sed -n 's/^pub const INTERFACE_VERSION: i32 = \([0-9][0-9]*\);$/\1/p' "$ROOT/src/lib.rs")"
 VINTF_VERSION="$(sed -n 's/^[[:space:]]*<version>\([0-9][0-9]*\)<\/version>.*$/\1/p' "$ROOT/charger-hal-service.xml")"
 [ -n "$INTERFACE_VERSION" ]
-[ "$INTERFACE_VERSION" = "11" ]
-[ "$VINTF_VERSION" = "11" ]
+[ "$INTERFACE_VERSION" = "12" ]
+[ "$VINTF_VERSION" = "12" ]
 
 if ! rg -q '^rsbinder = \{ version = "=0\.10\.0", features = \["android_10_plus"\] \}$' "$ROOT/Cargo.toml" \
     || ! rg -q '^rsbinder-aidl = "=0\.10\.0"$' "$ROOT/Cargo.toml"; then
@@ -138,8 +138,8 @@ OPLUS_AIDL="$ROOT/aidl/vendor/oplus/hardware/charger/ICharger.aidl"
 [ -f "$OPLUS_AIDL" ] || fail "ICharger.aidl is missing"
 
 OPLUS_METHODS="$(rg -c '^\s+[A-Za-z][A-Za-z0-9_]* [A-Za-z][A-Za-z0-9_]*\(' "$OPLUS_AIDL")"
-if [ "$OPLUS_METHODS" != "132" ]; then
-    fail "ICharger.aidl declares $OPLUS_METHODS methods, expected 130 business + 2 metadata"
+if [ "$OPLUS_METHODS" != "136" ]; then
+    fail "ICharger.aidl declares $OPLUS_METHODS methods, expected 134 business + 2 metadata"
 fi
 if ! rg -q '^\s+int VolDividerIcWorkModeSet\(in String data\);' "$OPLUS_AIDL"; then
     fail "ICharger transaction code 1 changed; the device order is fixed"
@@ -147,7 +147,10 @@ fi
 if ! rg -q '^\s+String getUsbCurrentEyeDiagram\(int model\);' "$OPLUS_AIDL"; then
     fail "ICharger transaction code 130 changed; the device order is fixed"
 fi
-if ! rg -q '^pub const INTERFACE_HASH: &str = "046dfc7a9ca30bfca848ced6e9474f47437b0db7";$' "$ROOT/src/lib.rs"; then
+if ! rg -q '^\s+String getPowerbankInfo\(in String arg0, int arg1\);' "$OPLUS_AIDL"; then
+    fail "ICharger transaction code 134 changed; the device order is fixed"
+fi
+if ! rg -q '^pub const INTERFACE_HASH: &str = "868f0bbef40e886a9d0f2c16520c828858cc2980";$' "$ROOT/src/lib.rs"; then
     fail "ICharger interface hash no longer matches the official device library"
 fi
 

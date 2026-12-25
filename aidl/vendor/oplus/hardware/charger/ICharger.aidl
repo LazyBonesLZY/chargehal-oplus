@@ -140,6 +140,10 @@ interface ICharger {
     String getChgConfig(int flag, in String extra, int callerName);
     int setUsbEyeDiagram(int model, in String eyeDiagram, boolean isDefaultEyeDiagram);
     String getUsbCurrentEyeDiagram(int model);
+    String queryRgcpHboostInfo();
+    String setCV(int arg0, int arg1);
+    String getDeepSleepClustersSleepWake();
+    String getPowerbankInfo(in String arg0, int arg1);
 
     int getInterfaceVersion();
     String getInterfaceHash();
