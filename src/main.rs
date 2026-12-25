@@ -114,12 +114,22 @@ impl ChargerBinderService {
             24 | 25 => self.adapter.get_bypass_charge_status(),
             30 => {
                 if extra == "Update" {
-                    self.adapter.charger_info_json.lock().clone()
+                    self.adapter.build_update_info_json()
                 } else {
                     "0".into()
                 }
             }
-            31 => "-1".into(),
+            31 => {
+                // OplusBatteryService probes getChgConfig(31, "30", 1) at boot
+                // (FLAG_CHECK_FLAG_SUPPORT for FLAG_GET_CHARGER_INFO_UPDATE=30).
+                // Returning "0" enables the single-IPC JSON update path and stops
+                // per-tick `getDataFromHalByOldInterface` fallback log spam.
+                if extra.trim() == "30" {
+                    "0".into()
+                } else {
+                    "-1".into()
+                }
+            }
             33 => Self::int_string(self.adapter.get_battery_rm()),
             37 => self.adapter.reverse_chg_info.lock().clone(),
             40 => String::new(),
@@ -290,11 +300,21 @@ impl ICharger for ChargerBinderService {
     }
 
     fn getWirelessCurrentNow(&self) -> BinderResult<i32> {
-        Ok(self.info().wireless_current_now)
+        let info = self.info();
+        Ok(if info.wireless_online != 0 {
+            info.wireless_current_now
+        } else {
+            0
+        })
     }
 
     fn getWirelessVoltageNow(&self) -> BinderResult<i32> {
-        Ok(self.info().wireless_voltage_now)
+        let info = self.info();
+        Ok(if info.wireless_online != 0 {
+            info.wireless_voltage_now
+        } else {
+            0
+        })
     }
 
     fn getPsyBatteryFcc(&self) -> BinderResult<i32> {
@@ -522,4 +542,22 @@ fn main() -> anyhow::Result<()> {
     tracing::info!("Registered. Joining thread pool...");
     rsbinder::ProcessState::join_thread_pool()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chg_config_flag_31_advertises_flag_30_update_json_support() {
+        let service = ChargerBinderService {
+            adapter: Adapter::new(),
+        };
+        assert_eq!(service.get_chg_config_value(31, "30"), "0");
+        assert_eq!(service.get_chg_config_value(31, "99"), "-1");
+        let update = service.get_chg_config_value(30, "Update");
+        assert!(update.starts_with("{\"Update\":{"));
+        assert!(update.contains("\"enableTx\":\"4\""));
+        assert_eq!(service.get_chg_config_value(30, ""), "0");
+    }
 }

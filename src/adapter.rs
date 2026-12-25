@@ -1124,6 +1124,16 @@ impl Adapter {
         let svooc = i32::from(fast_type >= 2);
         let pps = i32::from(info.pd_verified != 0 || charge_tech >= 3);
         let dual_chan = i32::from(info.cell1_vol > 0 && info.cell2_vol > 0);
+        let wireless_current_now = if info.wireless_online != 0 {
+            info.wireless_current_now
+        } else {
+            0
+        };
+        let wireless_voltage_now = if info.wireless_online != 0 {
+            info.wireless_voltage_now
+        } else {
+            0
+        };
         format!(
             concat!(
                 "bcc_exp_status={}\n",
@@ -1197,11 +1207,11 @@ impl Adapter {
             0,
             charge_tech,
             0,
-            info.wireless_current_now,
+            wireless_current_now,
             0,
             "",
             0,
-            info.wireless_voltage_now,
+            wireless_voltage_now,
             "",
             0,
             "",
@@ -1226,6 +1236,124 @@ impl Adapter {
             soh,
             i32::from(soh == 100),
             soh,
+        )
+    }
+
+    /// ColorOS 17 `OplusBatteryService.getDataFromHalByUpdate()` JSON payload
+    /// for `getChgConfig(30, "Update", ...)`.
+    ///
+    /// Note: `OplusBatteryService.mChargerVoltage` (`Charger voltage : 0` in
+    /// `dumpsys battery`) is NOT populated by any `ICharger` V11/V12 AIDL
+    /// method or JSON key — `liboplus_servers.so` `native_update()` reads it
+    /// directly from `/sys/class/power_supply/battery/charge_now` (absent on
+    /// Xiaomi `qti_battery_charger`). Serving the batched `"Update"` JSON here
+    /// matches every key parsed by `OplusBatteryService.handleUpdataInfo()` and
+    /// stops the per-tick `getDataFromHalByOldInterface` fallback spam.
+    #[allow(clippy::too_many_arguments)]
+    fn format_update_info_json(
+        snapshot: &FastChargeSnapshot,
+        adapter_power_w: i32,
+        battery_rm: i32,
+        battery_fcc: i32,
+        short_hw_status: i32,
+        short_ic_otp_status: i32,
+        bypass_status: i32,
+        remaining_time_min: i32,
+    ) -> String {
+        let pps_charging = i32::from(snapshot.is_pps_active());
+        let pps_power = if snapshot.should_show_power() && snapshot.is_pps_active() {
+            adapter_power_w
+        } else {
+            0
+        };
+        let fast_charge = i32::from(snapshot.is_fast_charge());
+        let wls_power = if snapshot.should_show_power() && snapshot.wireless_online != 0 {
+            adapter_power_w
+        } else {
+            0
+        };
+        let ui_power = if snapshot.should_show_power() {
+            adapter_power_w
+        } else {
+            0
+        };
+        let cpa_power = if snapshot.should_show_power()
+            && (snapshot.is_pps_active() || snapshot.cp_online != 0)
+        {
+            adapter_power_w
+        } else {
+            0
+        };
+        let support_speed_charge =
+            i32::from(snapshot.is_fast_charge() || snapshot.is_svooc_active());
+        format!(
+            concat!(
+                "{{\"Update\":{{",
+                "\"notifyCode\":0,",
+                "\"batteryRm\":{},",
+                "\"shortCHwStatus\":{},",
+                "\"shortIcOtpStatus\":{},",
+                "\"otgOnline\":0,",
+                "\"usbStatus\":0,",
+                "\"ppsCharging\":{},",
+                "\"ppsChargePower\":{},",
+                "\"fastCharge\":{},",
+                "\"enableTx\":\"4\",",
+                "\"wlsAdapterPower\":{},",
+                "\"bmsStatus\":0,",
+                "\"uiIconType\":{},",
+                "\"uiPower\":{},",
+                "\"cpaPower\":{},",
+                "\"isSupportSpeedCharge\":{},",
+                "\"bypassChgStatus\":{},",
+                "\"chargeTimeRemaining\":{},",
+                "\"batteryFcc\":{},",
+                "\"powerbankStatus\":0,",
+                "\"wlsPowerbankStatus\":0",
+                "}}}}"
+            ),
+            battery_rm,
+            short_hw_status,
+            short_ic_otp_status,
+            pps_charging,
+            pps_power,
+            fast_charge,
+            wls_power,
+            snapshot.fast_type,
+            ui_power,
+            cpa_power,
+            support_speed_charge,
+            bypass_status,
+            remaining_time_min,
+            battery_fcc,
+        )
+    }
+
+    pub fn build_update_info_json(&self) -> String {
+        let snapshot = self.get_fast_charge_snapshot();
+        let adapter_power_w = self.get_adapter_power_w();
+        let bypass_status = self
+            .get_bypass_charge_status()
+            .trim()
+            .parse::<i32>()
+            .unwrap_or(0);
+        let (battery_rm, battery_fcc, remaining_time_min) = {
+            let info = self.info.lock();
+            (
+                Self::best_rm_mah(&info),
+                Self::best_fcc_mah(&info),
+                info.remaining_time.max(0) / 60,
+            )
+        };
+        Self::format_update_info_json(
+            &snapshot,
+            adapter_power_w,
+            battery_rm,
+            battery_fcc,
+            self.get_battery_short_status(),
+            self.get_battery_short_ic_otp_status(),
+            bypass_status,
+            remaining_time_min,
         )
     }
 
@@ -1725,5 +1853,65 @@ mod tests {
         let (start, end) = Adapter::synthetic_decimal_soc_pair(&mut state, 89, 8942, 20);
         assert_eq!(start, 8942);
         assert_eq!(end, 8945);
+    }
+
+    #[test]
+    fn query_charge_info_zeroes_wireless_telemetry_when_offline() {
+        let info = ChargerInfo {
+            wireless_online: 0,
+            wireless_current_now: 1_256_000,
+            wireless_voltage_now: 5_000_000,
+            ..Default::default()
+        };
+        let payload = Adapter::build_charger_info_json(&info);
+        assert!(payload.contains("wireless_current_now=0\n"));
+        assert!(payload.contains("wireless_voltage_now=0\n"));
+    }
+
+    #[test]
+    fn update_info_json_matches_oplus_battery_service_contract() {
+        let snapshot = super::FastChargeSnapshot {
+            online: true,
+            usb_online: 1,
+            ac_online: 0,
+            wireless_online: 0,
+            cp_online: 1,
+            pd_verified: 1,
+            fast_type: 3,
+            charge_tech: 3,
+            adapter_power_w: 67,
+            quick_charge_type: "4".into(),
+            usb_type: "USB_PD".into(),
+            pc_port_online: 0,
+            ..Default::default()
+        };
+        let json = Adapter::format_update_info_json(&snapshot, 67, 4200, 5000, 1, 1, 0, 25);
+        assert!(json.starts_with("{\"Update\":{"));
+        assert!(json.ends_with("}}"));
+        for expected in [
+            "\"notifyCode\":0",
+            "\"batteryRm\":4200",
+            "\"shortCHwStatus\":1",
+            "\"shortIcOtpStatus\":1",
+            "\"otgOnline\":0",
+            "\"usbStatus\":0",
+            "\"ppsCharging\":1",
+            "\"ppsChargePower\":67",
+            "\"fastCharge\":1",
+            "\"enableTx\":\"4\"",
+            "\"wlsAdapterPower\":0",
+            "\"bmsStatus\":0",
+            "\"uiIconType\":3",
+            "\"uiPower\":67",
+            "\"cpaPower\":67",
+            "\"isSupportSpeedCharge\":1",
+            "\"bypassChgStatus\":0",
+            "\"chargeTimeRemaining\":25",
+            "\"batteryFcc\":5000",
+            "\"powerbankStatus\":0",
+            "\"wlsPowerbankStatus\":0",
+        ] {
+            assert!(json.contains(expected), "missing {expected} in {json}");
+        }
     }
 }

@@ -413,6 +413,7 @@ pub const CC_ORIENTATION: &str = "/sys/class/qcom-battery/cc_orientation";
 pub const CURRENT_STATE: &str = "/sys/class/qcom-battery/current_state";
 pub const SPORT_MODE: &str = "/sys/class/qcom-battery/sport_mode";
 pub const WIRELESS_TYPE: &str = "/sys/class/qcom-battery/wireless_type";
+pub const WIRELESS_PRESENT: &str = "/sys/class/power_supply/wireless/present";
 pub const WIRELESS_VOLTAGE: &str = "/sys/class/power_supply/wireless/voltage_now";
 pub const WIRELESS_CURRENT: &str = "/sys/class/power_supply/wireless/current_now";
 pub const SMART_CHG: &str = "/sys/class/qcom-battery/smart_chg";
@@ -450,6 +451,33 @@ pub const FAKE_TEMP: &str = "/sys/class/qcom-battery/fake_temp";
 
 // ── Full scan ──
 
+/// Whether wireless power is actually active.
+///
+/// On QTI `qti_battery_charger` targets without wireless hardware (e.g. Marble),
+/// `/sys/class/power_supply/wireless/current_now` can mirror the wired USB
+/// current while `online=0` and `present=0`. Guard reads on `online != 0` and
+/// (when the node exists) `present != 0`.
+fn wireless_active(wireless_online: i32, wireless_present: Option<i32>) -> bool {
+    wireless_online != 0 && wireless_present.unwrap_or(1) != 0
+}
+
+fn update_wireless_telemetry_from_paths(
+    info: &mut ChargerInfo,
+    wireless_present: Option<i32>,
+    type_paths: &[&str],
+    voltage_paths: &[&str],
+    current_paths: &[&str],
+) {
+    if wireless_active(info.wireless_online, wireless_present) {
+        update_non_empty_string_from_paths(&mut info.wireless_type, type_paths);
+        update_int_from_paths(&mut info.wireless_voltage_now, voltage_paths);
+        update_int_from_paths(&mut info.wireless_current_now, current_paths);
+    } else {
+        info.wireless_voltage_now = 0;
+        info.wireless_current_now = 0;
+    }
+}
+
 /// Read every node into `info`.
 ///
 /// Returns `false` as soon as `should_cancel` reports that the screen is
@@ -473,9 +501,13 @@ where
             &format!("{}/online", PSY_DC),
         ],
     );
-    update_non_empty_string_from_paths(&mut info.wireless_type, &[WIRELESS_TYPE]);
-    update_int_from_paths(&mut info.wireless_voltage_now, &[WIRELESS_VOLTAGE]);
-    update_int_from_paths(&mut info.wireless_current_now, &[WIRELESS_CURRENT]);
+    update_wireless_telemetry_from_paths(
+        info,
+        try_read_int(WIRELESS_PRESENT),
+        &[WIRELESS_TYPE],
+        &[WIRELESS_VOLTAGE],
+        &[WIRELESS_CURRENT],
+    );
     if should_cancel() {
         return false;
     }
@@ -1549,5 +1581,57 @@ mod tests {
         assert_eq!(merge_online_readings([None, Some(0), Some(1)]), Some(1));
         assert_eq!(merge_online_readings([Some(0), None]), Some(0));
         assert_eq!(merge_online_readings([None, None]), None);
+    }
+
+    #[test]
+    fn wireless_telemetry_is_zeroed_when_offline_or_not_present() {
+        assert!(!wireless_active(0, None));
+        assert!(!wireless_active(0, Some(1)));
+        assert!(!wireless_active(1, Some(0)));
+        assert!(wireless_active(1, Some(1)));
+        assert!(wireless_active(1, None));
+
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/audit-fixtures/wireless-guard");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let wls_type = dir.join("wireless_type");
+        let wls_vol = dir.join("voltage_now");
+        let wls_cur = dir.join("current_now");
+        fs::write(&wls_type, b"EPP\n").unwrap();
+        fs::write(&wls_vol, b"9000000\n").unwrap();
+        fs::write(&wls_cur, b"1256000\n").unwrap();
+
+        let type_p = wls_type.to_str().unwrap();
+        let vol_p = wls_vol.to_str().unwrap();
+        let cur_p = wls_cur.to_str().unwrap();
+
+        // Offline: leaked USB current on wireless/current_now must not be read,
+        // and any stale wireless readings must be cleared to 0.
+        let mut info = ChargerInfo {
+            wireless_online: 0,
+            wireless_voltage_now: 5_000_000,
+            wireless_current_now: 1_200_000,
+            ..Default::default()
+        };
+        update_wireless_telemetry_from_paths(&mut info, Some(0), &[type_p], &[vol_p], &[cur_p]);
+        assert_eq!(info.wireless_voltage_now, 0);
+        assert_eq!(info.wireless_current_now, 0);
+        assert!(info.wireless_type.is_empty());
+
+        // Online=1 but present=0: still guarded and zeroed.
+        info.wireless_online = 1;
+        info.wireless_current_now = 1_256_000;
+        update_wireless_telemetry_from_paths(&mut info, Some(0), &[type_p], &[vol_p], &[cur_p]);
+        assert_eq!(info.wireless_voltage_now, 0);
+        assert_eq!(info.wireless_current_now, 0);
+
+        // Online=1 and present=1: reads normally.
+        update_wireless_telemetry_from_paths(&mut info, Some(1), &[type_p], &[vol_p], &[cur_p]);
+        assert_eq!(info.wireless_type, "EPP");
+        assert_eq!(info.wireless_voltage_now, 9_000_000);
+        assert_eq!(info.wireless_current_now, 1_256_000);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
